@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1f3a5f">
 <title>Kellervorrat</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Kellervorrat">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="claude:search" content="Vorrats-App für den Notvorrat im Keller mit gemeinsamem Haushalt. Man meldet sich an, scannt Barcodes mit der Handykamera zum Einräumen und Entnehmen, sieht die Reichweite in Tagen als Regal voller Einmachgläser und erstellt eine Einkaufsliste für Fehlbestände. Handy-App mit Tab-Leiste, Ampel je Lebensmittelgruppe, Haushaltseinstellungen, Einladungscode und Non-Food-Checkliste.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&display=swap" rel="stylesheet">
@@ -199,7 +206,7 @@ async function refresh(){
   S.batches=ba.map(b=>({id:b.id,p:b.product_id,q:b.qty,mhd:b.mhd,fach:b.fach}));
   S.moves=mv.map(m=>({id:m.id,t:Date.parse(m.created_at),who:m.who,p:m.product_id,d:m.delta,q:m.qty}));
   S.check=ck.map(c=>({id:c.id,t:c.title,done:c.done}));
-  S.shopping=sh.map(s=>({id:s.id,p:s.product_id,n:s.name,q:s.qty,note:s.note,status:s.status}));
+  S.shopping=sh.map(s=>({id:s.id,p:s.product_id,n:s.name,q:s.qty,note:s.note,status:s.status,bring:s.bring_at||null}));
   online=true;saveCache();
  }catch(e){online=false;toast(errMsg(e))}
  const ae=document.activeElement;
@@ -319,6 +326,31 @@ function updScan(){
 }
 
 let pick={};
+/* ---------- Bring! über die Supabase-Funktion "bring" (Zugangsdaten liegen nur dort als Secret) ---------- */
+let bringBusy=false,bringLast=0;
+async function bring(action,extra){
+ const {data,error}=await withTimeout(sb.functions.invoke('bring',{body:{action,household:hid,...(extra||{})}}),30000);
+ if(error){let m=error.message||'';try{const j=await error.context.json();if(j&&j.error)m=j.error}catch(e){}
+  if(/Failed to send|NOT_FOUND|Requested function was not found|404/i.test(m))m='Die Bring!-Funktion ist in Supabase noch nicht angelegt.';
+  throw new Error(m)}
+ return data||{};
+}
+function bringErr(err){toast('Bring!: '+String(err&&err.message||err))}
+async function bringPush(ids,quiet){
+ if(!ids.length||bringBusy)return;bringBusy=true;render(true);
+ try{const r=await bring('push',{ids});await refresh();toast(`${r.sent} ${r.sent===1?'Artikel':'Artikel'} an Bring! „${r.list}“ gesendet`)}
+ catch(err){if(quiet)toast('Auf der Liste, aber nicht an Bring! gesendet: '+err.message);else bringErr(err)}
+ finally{bringBusy=false;render(true)}
+}
+async function bringSync(manual){
+ if(bringBusy||!online)return;
+ if(!S.shopping.some(s=>s.status==='open'&&s.bring)){if(manual)toast('Nichts abzugleichen');return}
+ if(!manual&&Date.now()-bringLast<60000)return;
+ bringBusy=true;bringLast=Date.now();if(manual)render(true);
+ try{const r=await bring('sync');if(r.bought){await refresh();toast(`${r.bought} ${r.bought===1?'Artikel wurde':'Artikel wurden'} in Bring! abgehakt. Bitte einscannen.`)}else if(manual)toast('Abgeglichen, nichts Neues gekauft')}
+ catch(err){if(manual)bringErr(err)}
+ finally{bringBusy=false;if(manual||cur==='einkauf')render(true)}
+}
 /* 100-%-Stand: je Produkt ein Soll. Was entnommen und nicht wieder eingeräumt wurde, fehlt.
    Artikel, die schon auf der Liste stehen oder gekauft, aber noch nicht eingeräumt sind, zählen als gedeckt. */
 const hasTargets=()=>S.products.some(p=>p.target>0);
@@ -336,14 +368,16 @@ function vShop(){
  <div class="panel"><ol style="margin:0;padding-left:20px"><li>Keller komplett einscannen.</li><li>Auf <b>Übersicht</b> prüfen, bis jede Gruppe grün ist, und dafür ggf. nachkaufen.</li><li>Dann hier tippen. Der jetzige Bestand jedes Produkts wird sein Soll.</li></ol></div>
  <button class="btn wide" data-a="setTargets" ${S.batches.length?'':'disabled'}>Jetziger Bestand = 100 %</button>
  <p class="small">Danach erscheint hier nur noch, was entnommen und nicht wieder eingeräumt wurde, mit Produktname und Menge.</p>`;
- return `<div class="panel"><b>Einkaufsliste für „${esc(S.hh.list)}“</b><div class="small">Die Bring!-Anbindung folgt. Bis dahin: Liste kopieren und in Bring! einfügen.</div></div>
+ const unsent=open.filter(s=>!s.bring),sentN=open.length-unsent.length;
+ return `<div class="panel"><b>Bring!-Liste „${esc(S.hh.list)}“</b><div class="small">${bringBusy?'Gleiche mit Bring! ab …':sentN?`${sentN} ${sentN===1?'Artikel steht':'Artikel stehen'} in Bring!. Was dort abgehakt wird, landet hier unter „Gekauft“.`:'Fehlendes auf die Liste setzen, dann geht es automatisch an Bring!.'}</div>${sentN?`<button class="lnk" data-a="bSync" ${bringBusy?'disabled':''}>Jetzt mit Bring! abgleichen</button>`:''}</div>
  <h3>Fehlt zum 100-%-Stand</h3>
  ${d.length?d.map(x=>`<label class="ck"><input type="checkbox" data-a="pick" data-id="${x.p.id}" ${pick[x.p.id]===false?'':'checked'}><span><b>${x.miss}× ${esc(x.p.n)}</b><br><span class="small">Soll ${x.p.target} · im Keller ${x.have}${x.list?` · ${x.list} schon auf der Liste`:''}</span></span>${icon(x.p,30)}</label>`).join('')+
  `<button class="btn wide" style="margin-top:12px" data-a="send">Auf die Liste setzen</button>`:'<p class="panel ok"><b>Alles auf 100 %.</b> Nichts zu kaufen.</p>'}
  ${un?`<div class="panel"><b>${un} ${un===1?'Produkt hat':'Produkte haben'} noch kein Soll.</b><div class="small">Neu eingeräumt seit dem Festlegen. Sie fehlen erst auf der Liste, wenn sie ein Soll haben.</div><button class="lnk" data-a="setTargetsNew">Aktuellen Bestand als Soll übernehmen</button></div>`:''}
  <h3>Auf der Liste</h3>
- ${open.length?open.map(s=>`<div class="item">${s.p&&prod(s.p)?icon(prod(s.p),30):''}<span class="tx"><div>${nm(s)}</div><div class="small">${esc(s.note||'Vorrat')}</div></span><button class="x" data-a="shDel" data-id="${s.id}" aria-label="Entfernen">×</button></div>`).join('')+
- `<button class="btn sec wide" style="margin-top:12px" data-a="copyList">Liste kopieren</button><button class="btn sec wide" style="margin-top:8px" data-a="bought">Alles als gekauft markieren</button>`:'<p class="small">Keine Vorratsartikel auf der Liste.</p>'}
+ ${open.length?open.map(s=>`<div class="item">${s.p&&prod(s.p)?icon(prod(s.p),30):''}<span class="tx"><div>${nm(s)}</div><div class="small">${s.bring?'<span class="ok">✓ in Bring!</span>':'<span class="warn">noch nicht in Bring!</span>'}</div></span><button class="x" data-a="shDel" data-id="${s.id}" aria-label="Entfernen">×</button></div>`).join('')+
+ (unsent.length?`<button class="btn wide" style="margin-top:12px" data-a="bPush" ${bringBusy?'disabled':''}>${unsent.length===1?'1 Artikel':unsent.length+' Artikel'} an Bring! senden</button>`:'')+
+ `<div class="two" style="margin-top:8px"><button class="btn sec" data-a="copyList">Liste kopieren</button><button class="btn sec" data-a="bought">Alle gekauft</button></div>`:'<p class="small">Keine Vorratsartikel auf der Liste.</p>'}
  <h3>Gekauft, bitte einscannen</h3>
  ${done.length?done.map(s=>`<div class="item">${s.p&&prod(s.p)?icon(prod(s.p),30):''}<span class="tx"><div>${nm(s)}</div><div class="small">noch nicht im Keller</div></span>${s.p&&prod(s.p)?`<button class="chip" data-a="doneIn" data-id="${s.id}">Einräumen</button>`:`<button class="chip" data-a="shDel" data-id="${s.id}">Erledigt</button>`}</div>`).join(''):'<p class="small">Alles eingeräumt.</p>'}
  <button class="lnk" style="margin-top:18px" data-a="resetTargets">100-%-Stand neu festlegen</button>`;
@@ -361,6 +395,10 @@ function vHouse(){
  <h3>Ausstattung ohne Lebensmittel <span class="small">${S.check.filter(c=>c.done).length} von ${S.check.length}</span></h3>
  ${S.check.map(c=>`<label class="ck"><input type="checkbox" data-a="chk" data-id="${c.id}" ${c.done?'checked':''}><span>${esc(c.t)}</span></label>`).join('')}
  <h3>Verlauf</h3>${S.moves.slice(0,20).map(mvRow).join('')||'<p class="small">Noch keine Buchungen.</p>'}
+ <h3>Bring!</h3>
+ <div class="f"><label for="bl">Name der Bring!-Liste</label><input id="bl" value="${esc(S.hh.list||'Zuhause')}" autocomplete="off"></div>
+ <div class="panel"><div class="small">Haushalts-ID für die Einrichtung in Supabase (Secret <b>BRING_HOUSEHOLD</b>)</div><div class="code" style="font-size:13px;word-break:break-all">${esc(hid)}</div><button class="lnk" data-a="copyHid">ID kopieren</button></div>
+ <button class="btn sec wide" data-a="bTest" ${bringBusy?'disabled':''}>Verbindung zu Bring! testen</button>
  <h3>Datensicherung</h3><p class="small">Speichert alle Daten des Haushalts als Datei auf diesem Gerät. Am besten ab und zu machen, das kostenlose Supabase bietet keine Backups.</p>
  <div class="two"><button class="btn sec" data-a="export" data-f="json">Sicherung (JSON)</button><button class="btn sec" data-a="export" data-f="csv">Bestand (Excel)</button></div>
  <button class="btn sec wide" style="margin-top:20px" data-a="logout">Abmelden</button>`;
@@ -434,7 +472,7 @@ function render(keepScroll){
  const j=document.getElementById('jars');if(j){jarRO=new ResizeObserver(drawJars);jarRO.observe(j)}
  m.scrollTop=keepScroll?sc:0;
 }
-function go(v){v=VIEWS[v]?v:'uebersicht';if(cur==='scannen'&&v!=='scannen')camStop();cur=v;if(ready&&location.hash.slice(1)!==cur)history.replaceState(null,'','#'+cur);render()}
+function go(v){v=VIEWS[v]?v:'uebersicht';if(cur==='scannen'&&v!=='scannen')camStop();cur=v;if(ready&&location.hash.slice(1)!==cur)history.replaceState(null,'','#'+cur);render();if(cur==='einkauf'&&ready)bringSync(false)}
 
 /* ---------- Kamera: volle Auflösung, BarcodeDetector (Android nativ, sonst zxing-wasm) ---------- */
 let cam=null,camOn=false,lastCode='',lastT=0,detP=null;
@@ -667,7 +705,12 @@ document.addEventListener('click',async e=>{
  else if(a==='takeP'){closeSheet();takeOut(id)}
  else if(a==='inP')openIn(prod(id));
  else if(a==='send'){const add=missing().filter(x=>pick[x.p.id]!==false);if(!add.length){toast('Nichts ausgewählt');return}
-  el.disabled=true;await q(sb.from('shopping').insert(add.map(x=>({household_id:hid,product_id:x.p.id,name:x.p.n,qty:x.miss,note:'Vorrat'}))));pick={};await refresh();toast(`${add.length} Artikel auf die Liste gesetzt`)}
+  el.disabled=true;const ins=await q(sb.from('shopping').insert(add.map(x=>({household_id:hid,product_id:x.p.id,name:x.p.n,qty:x.miss,note:'Vorrat'}))).select('id'));pick={};await refresh();toast(`${add.length} Artikel auf die Liste gesetzt`);
+  bringPush((ins||[]).map(r=>r.id),true)}
+ else if(a==='bPush')bringPush(S.shopping.filter(s=>s.status==='open'&&!s.bring).map(s=>s.id));
+ else if(a==='bSync')bringSync(true);
+ else if(a==='bTest'){bringBusy=true;render(true);try{const r=await bring('test');toast(`Verbunden mit Bring!-Liste „${r.list}“`)}catch(err){bringErr(err)}finally{bringBusy=false;render(true)}}
+ else if(a==='copyHid')copy(hid,'Haushalts-ID kopiert');
  else if(a==='setTargets'||a==='setTargetsNew'){el.disabled=true;const n=await q(sb.rpc('set_targets_from_stock',{p_household:hid,p_only_unset:a==='setTargetsNew'}));await refresh();toast(a==='setTargets'?'100-%-Stand festgelegt':`Soll für ${n} ${n===1?'Produkt':'Produkte'} übernommen`)}
  else if(a==='resetTargets'){sheet(`<h2>100-%-Stand neu festlegen?</h2><p>Der jetzige Bestand jedes Produkts wird sein neues Soll. Produkte, die gerade fehlen, stehen danach nicht mehr auf „Fehlt“.</p><div class="two"><button class="btn sec" data-a="close">Abbrechen</button><button class="btn" data-a="resetTargetsOk">Neu festlegen</button></div>`)}
  else if(a==='resetTargetsOk'){el.disabled=true;await q(sb.rpc('set_targets_from_stock',{p_household:hid,p_only_unset:false}));closeSheet();await refresh();toast('100-%-Stand neu festgelegt')}
@@ -700,6 +743,7 @@ document.addEventListener('change',async e=>{
   if(el.dataset.a==='chk'){await q(sb.from('checklist').update({done:el.checked}).eq('id',el.dataset.id));await refresh()}
   else if(el.dataset.a==='pick')pick[el.dataset.id]=el.checked;
   else if(el.id==='kf'){S.h.kidF=+el.value;render(true);await q(sb.from('households').update({kid_factor:S.h.kidF}).eq('id',hid))}
+  else if(el.id==='bl'){const v=el.value.trim()||'Zuhause';S.hh.list=v;await q(sb.from('households').update({bring_list:v}).eq('id',hid));toast('Bring!-Liste: '+v)}
  }catch(err){toast(errMsg(err))}
 });
 document.addEventListener('input',e=>{if(e.target.id==='qs'){qs=e.target.value;const pos=e.target.selectionStart;render(true);const n=$('#qs');if(n){n.focus();n.setSelectionRange(pos,pos)}}});
