@@ -100,6 +100,7 @@ h3{font-size:16px;margin:26px 0 8px;font-weight:800}
 .ck input{width:22px;height:22px;accent-color:var(--fill);flex:none}
 .ck span{flex:1}
 .x{background:none;border:0;color:var(--mute);font-size:22px;min-width:44px;min-height:44px;cursor:pointer}
+.x.del{color:var(--bad);font-weight:600}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 th:first-child,td:first-child{text-align:left;white-space:normal}
@@ -162,6 +163,12 @@ const plus=n=>{const d=today();d.setDate(d.getDate()+n);return iso(d)};
 const parse=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)};
 const until=s=>Math.round((parse(s)-today())/864e5);
 const dfmt=s=>{const[y,m,d]=s.split('-');return d+'.'+m+'.'+y};
+/* MHD schätzen: gelernte Haltbarkeit des Produkts (Tage zwischen Einräumen und echtem MHD beim letzten Mal),
+   sonst Erfahrungswert der Gruppe. Geschätzte Chargen tragen ein "~" und lassen sich später prüfen. */
+const SHELF={wasser:365,getreide:540,gemuese:730,obst:730,eiweiss:730,milch:120,fett:365,sonst:365};
+const shelfOf=p=>p&&p.shelf>0?p.shelf:(SHELF[p&&p.g]||365);
+const estMhd=p=>plus(shelfOf(p));
+const bMhd=b=>(b.est?'~':'')+dfmt(b.mhd);
 const nf=(n,d=1)=>Number(n).toLocaleString('de-DE',{maximumFractionDigits:d});
 
 if(!window.supabase){$('#view').innerHTML='<p class="err">Die App konnte nicht geladen werden. Bitte Internetverbindung prüfen und neu laden.</p>';throw new Error('supabase-js fehlt')}
@@ -202,8 +209,8 @@ async function refresh(){
   S.h={adults:hh.adults,kids:hh.kids,kidF:+hh.kid_factor,days:hh.target_days,kcalA:hh.kcal_adult,kcalK:hh.kcal_kid,water:+hh.water_pp};
   S.members=mem.map(m=>({id:m.user_id,n:m.display_name}));
   S.me=(mem.find(m=>m.user_id===uid)||{}).display_name||'Ich';
-  S.products=pr.map(p=>({id:p.id,ean:p.ean,n:p.name,size:+p.size,g:p.grp,kcal:+p.kcal,pk:p.pk,fach:p.fach,img:p.img,target:+p.target||0}));
-  S.batches=ba.map(b=>({id:b.id,p:b.product_id,q:b.qty,mhd:b.mhd,fach:b.fach}));
+  S.products=pr.map(p=>({id:p.id,ean:p.ean,n:p.name,size:+p.size,g:p.grp,kcal:+p.kcal,pk:p.pk,fach:p.fach,img:p.img,target:+p.target||0,shelf:+p.shelf_days||0}));
+  S.batches=ba.map(b=>({id:b.id,p:b.product_id,q:b.qty,mhd:b.mhd,fach:b.fach,est:!!b.mhd_est,ca:b.created_at}));
   S.moves=mv.map(m=>({id:m.id,t:Date.parse(m.created_at),who:m.who,p:m.product_id,d:m.delta,q:m.qty}));
   S.check=ck.map(c=>({id:c.id,t:c.title,done:c.done}));
   S.shopping=sh.map(s=>({id:s.id,p:s.product_id,n:s.name,q:s.qty,note:s.note,status:s.status,bring:s.bring_at||null}));
@@ -270,8 +277,9 @@ function vHome(){
   <div class="bar"><i class="bg-${g.st}" style="width:${Math.min(g.d/max,1)*100}%"></i><u style="left:${100/1.5}%"></u></div>
   <span class="small">${nf(g.stock)} von ${nf(g.target)} ${g.u}</span></div>`).join('')}
  <p class="small">Strich = Ziel ${h.days} Tage. Mengen nach der Vorsorge-Checkliste des BBK, umgerechnet auf ${h.adults} Erwachsene und ${h.kids} Kinder.</p>
+ ${(()=>{const e=S.batches.filter(b=>b.est);return e.length?`<button class="item panel" style="border:0;padding:12px 14px" data-a="estList"><span class="tx"><div><b>${e.length} ${e.length===1?'Charge':'Chargen'} mit geschätztem MHD</b></div><div class="small">Beim nächsten Gang in den Keller prüfen</div></span><span class="q">›</span></button>`:''})()}
  <h3>Bald verbrauchen</h3>
- ${soonB.length?soonB.map(b=>{const p=prod(b.p);if(!p)return'';const u=until(b.mhd);return `<button class="item" data-a="prod" data-id="${p.id}">${icon(p)}<span class="tx"><div>${esc(p.n)}</div><div class="small">MHD ${dfmt(b.mhd)} · Fach ${esc(b.fach)}</div></span><span class="tag ${u<30?'bad':u<60?'warn':''}">${u<0?'abgelaufen':'in '+u+' T'}</span><span class="q">×${b.q}</span></button>`}).join(''):'<p class="small">Nichts läuft in den nächsten 4 Monaten ab.</p>'}
+ ${soonB.length?soonB.map(b=>{const p=prod(b.p);if(!p)return'';const u=until(b.mhd);return `<button class="item" data-a="prod" data-id="${p.id}">${icon(p)}<span class="tx"><div>${esc(p.n)}</div><div class="small">MHD ${bMhd(b)} · Fach ${esc(b.fach)}</div></span><span class="tag ${u<30?'bad':u<60?'warn':''}">${u<0?'abgelaufen':'in '+u+' T'}</span><span class="q">×${b.q}</span></button>`}).join(''):'<p class="small">Nichts läuft in den nächsten 4 Monaten ab.</p>'}
  <h3>Zuletzt</h3>
  ${S.moves.slice(0,5).map(mvRow).join('')||'<p class="small">Noch keine Buchungen.</p>'}`;
 }
@@ -304,7 +312,7 @@ function vStock(){
  return `<input class="search" id="qs" type="search" placeholder="Suchen nach Name oder Barcode" value="${esc(qs)}" autocomplete="off">
  ${GROUPS.map(g=>{const ps=list.filter(p=>p.g===g.id);if(!ps.length)return'';const gr=r.groups.find(x=>x.id===g.id);
   return `<div class="grp"><h3>${g.n}</h3>${gr?`<span class="small ${gr.st}">${nf(gr.d)} Tage</span>`:''}</div>${g.id==='sonst'?'<p class="small" style="margin:0">Zählt nicht zur Reichweite der Gruppen. Produkt antippen, um die Gruppe zu ändern.</p>':''}`+ps.map(p=>{const bs=S.batches.filter(b=>b.p===p.id).sort((a,b)=>a.mhd<b.mhd?-1:1);
-  return `<button class="item" data-a="prod" data-id="${p.id}">${icon(p)}<span class="tx"><div>${esc(p.n)}</div><div class="small">Fach ${esc(p.fach)} · MHD ab ${dfmt(bs[0].mhd)}${bs.length>1?' · '+bs.length+' Chargen':''}</div></span><span class="q">×${qtyOf(p.id)}</span></button>`}).join('')}).join('')||'<p class="small">Nichts gefunden.</p>'}`;
+  return `<button class="item" data-a="prod" data-id="${p.id}">${icon(p)}<span class="tx"><div>${esc(p.n)}</div><div class="small">Fach ${esc(p.fach)} · MHD ab ${bMhd(bs[0])}${bs.length>1?' · '+bs.length+' Chargen':''}</div></span><span class="q">×${qtyOf(p.id)}</span></button>`}).join('')}).join('')||'<p class="small">Nichts gefunden.</p>'}`;
 }
 
 let session=[];
@@ -379,7 +387,8 @@ function vShop(){
  (unsent.length?`<button class="btn wide" style="margin-top:12px" data-a="bPush" ${bringBusy?'disabled':''}>${unsent.length===1?'1 Artikel':unsent.length+' Artikel'} an Bring! senden</button>`:'')+
  `<div class="two" style="margin-top:8px"><button class="btn sec" data-a="copyList">Liste kopieren</button><button class="btn sec" data-a="bought">Alle gekauft</button></div>`:'<p class="small">Keine Vorratsartikel auf der Liste.</p>'}
  <h3>Gekauft, bitte einscannen</h3>
- ${done.length?done.map(s=>`<div class="item">${s.p&&prod(s.p)?icon(prod(s.p),30):''}<span class="tx"><div>${nm(s)}</div><div class="small">noch nicht im Keller</div></span>${s.p&&prod(s.p)?`<button class="chip" data-a="doneIn" data-id="${s.id}">Einräumen</button>`:`<button class="chip" data-a="shDel" data-id="${s.id}">Erledigt</button>`}</div>`).join(''):'<p class="small">Alles eingeräumt.</p>'}
+ ${(()=>{const k=done.filter(s=>s.p&&prod(s.p)).length;return k>1?`<button class="btn wide" style="margin-bottom:8px" data-a="allIn">Alles einräumen (${k})</button>`:''})()}
+ ${done.length?done.map(s=>`<div class="item">${s.p&&prod(s.p)?icon(prod(s.p),30):''}<span class="tx"><div>${nm(s)}</div><div class="small">noch nicht im Keller</div></span>${s.p&&prod(s.p)?`<button class="chip" data-a="doneIn" data-id="${s.id}">Einräumen</button>`:''}<button class="x del" data-a="shDel" data-id="${s.id}" aria-label="${esc(s.n)} stornieren">×</button></div>`).join('')+'<p class="small">Schon anders eingeräumt oder aus Versehen gekauft? Mit × entfernen.</p>':'<p class="small">Alles eingeräumt.</p>'}
  <button class="lnk" style="margin-top:18px" data-a="resetTargets">100-%-Stand neu festlegen</button>`;
 }
 
@@ -567,10 +576,55 @@ async function offLookup(ean){
 /* ---------- Buchungen ---------- */
 let undoFn=null,toastT=0,busy=false;
 function toast(tx,undo){$('#toastTx').textContent=tx;undoFn=undo||null;$('#toastUndo').hidden=!undo;$('#toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>{$('#toast').hidden=true},4500)}
-$('#toastUndo').onclick=async()=>{$('#toast').hidden=true;const f=undoFn;undoFn=null;if(f){try{await f();session.pop();await refresh()}catch(e){toast(errMsg(e))}}};
-async function addIn(pid,n,mhd,fach){
- const total=await q(sb.rpc('check_in',{p_product:pid,p_qty:n,p_mhd:mhd,p_fach:fach,p_who:S.me}));
- session.push({n:prod(pid).n,d:1,q:n});return total;
+$('#toastUndo').onclick=async()=>{$('#toast').hidden=true;const f=undoFn;undoFn=null;if(f){try{if(await f()!=='keep')session.pop();await refresh()}catch(e){toast(errMsg(e))}}};
+async function addIn(pid,n,mhd,fach,est=false){
+ const total=await q(sb.rpc('check_in',{p_product:pid,p_qty:n,p_mhd:mhd,p_fach:fach,p_who:S.me,p_est:!!est}));
+ session.push({n:prod(pid).n,d:1,q:n});
+ if(!est)learnShelf(pid,mhd);
+ try{await clearBought(pid,n)}catch(e){}
+ return total;
+}
+/* Echtes MHD beim Einräumen = gelernte Haltbarkeit für die nächste Schätzung */
+function learnShelf(pid,mhd){
+ const p=prod(pid),d=until(mhd);if(!p||d<14||d>3650||p.shelf===d)return;
+ p.shelf=d;q(sb.from('products').update({shelf_days:d}).eq('id',pid)).catch(()=>{});
+}
+/* Bestätigtes MHD einer geschätzten Charge: Haltbarkeit ab dem Tag des Einräumens rechnen */
+function learnShelfFrom(b,mhd){
+ const ago=b.ca?Math.max(0,Math.round((today()-new Date(String(b.ca).slice(0,10)+'T00:00:00'))/864e5)):0;
+ const p=prod(b.p),d=until(mhd)+ago;if(!p||d<14||d>3650||p.shelf===d)return;
+ p.shelf=d;q(sb.from('products').update({shelf_days:d}).eq('id',p.id)).catch(()=>{});
+}
+function openAllIn(){
+ const rows=S.shopping.filter(s=>s.status==='bought'&&s.p&&prod(s.p));if(!rows.length)return;
+ const fachOf=p=>{const l=S.batches.filter(b=>b.p===p.id).sort((a,b)=>a.mhd<b.mhd?1:-1)[0];return l?l.fach:p.fach};
+ sheet(`<h2>Alles einräumen</h2><p class="small">Das MHD ist geschätzt und bekommt ein „~“. Habt ihr die Packung in der Hand, Datum gleich anpassen, sonst später prüfen.</p>
+ <form id="aiF" novalidate>${rows.map(s=>{const p=prod(s.p),sug=estMhd(p);return `<div class="row" style="align-items:center;gap:10px">${icon(p,30)}<span class="tx" style="flex:1"><div>${s.q}× ${esc(p.n)}</div><div class="small">Fach ${esc(fachOf(p))} · ${p.shelf?'Haltbarkeit vom letzten Mal':'Erfahrungswert der Gruppe'}</div></span><input type="date" style="width:9.5em;padding:6px;border:1px solid var(--line);border-radius:8px" data-sid="${s.id}" data-sug="${sug}" data-fach="${esc(fachOf(p))}" value="${sug}" aria-label="MHD ${esc(p.n)}"></div>`}).join('')}
+ <p class="ferr err" hidden></p>
+ <div class="two" style="margin-top:12px"><button type="button" class="btn sec" data-a="close">Abbrechen</button><button class="btn">${rows.length} ${rows.length===1?'Artikel':'Artikel'} einräumen</button></div></form>`);
+ $('#aiF').onsubmit=async e=>{e.preventDefault();const f=e.target,ins=[...f.querySelectorAll('input[data-sid]')];
+  const bad=ins.find(i=>!/^\d{4}-\d{2}-\d{2}$/.test(i.value));if(!formErr(f,bad?'Bitte bei jedem Artikel ein MHD wählen.':'',bad))return;
+  lockForm(f);let n=0,est=0;
+  try{for(const i of ins){const s=S.shopping.find(x=>x.id===i.dataset.sid);if(!s)continue;const isEst=i.value===i.dataset.sug,k=s.q;
+    await withTimeout(addIn(s.p,k,i.value,i.dataset.fach,isEst));await q(sb.from('shopping').delete().eq('id',s.id));n+=k;if(isEst)est++}
+   closeSheet();await refresh();toast(`${n} Stück eingeräumt${est?' · MHD geschätzt, später prüfen':''}`)}
+  catch(err){lockForm(f,false);await refresh();formErr(f,errMsg(err))}};
+}
+function openEst(pid){
+ const bs=S.batches.filter(b=>b.est&&(!pid||b.p===pid)&&prod(b.p)).sort((a,b)=>a.mhd<b.mhd?-1:1);
+ if(!bs.length){closeSheet();toast('Alle MHDs geprüft');return}
+ sheet(`<h2>Geschätzte MHDs prüfen</h2><p class="small">Datum von der Packung übernehmen und mit ✓ bestätigen. Stimmt die Schätzung, einfach ✓ tippen.</p>
+ ${bs.map(b=>{const p=prod(b.p);return `<div class="row" style="align-items:center;gap:10px">${icon(p,30)}<span class="tx" style="flex:1"><div>${b.q}× ${esc(p.n)}</div><div class="small">Fach ${esc(b.fach)}</div></span><input type="date" style="width:9.5em;padding:6px;border:1px solid var(--line);border-radius:8px" data-bid="${b.id}" value="${b.mhd}" aria-label="MHD ${esc(p.n)}"><button class="chip" data-a="estOk" data-id="${b.id}" data-p="${pid||''}" aria-label="MHD bestätigen">✓</button></div>`}).join('')}
+ <button class="btn sec wide" style="margin-top:12px" data-a="close">Fertig</button>`);
+}
+/* Wird ein Produkt eingeräumt, das unter "Gekauft, bitte einscannen" steht, ist es damit erledigt.
+   Ist die Menge kleiner als dort, bleibt der Rest stehen. */
+async function clearBought(pid,n){
+ for(const s of S.shopping.filter(x=>x.p===pid&&x.status==='bought')){
+  if(n<=0)break;
+  if(s.q<=n){await q(sb.from('shopping').delete().eq('id',s.id));n-=s.q;s.q=0}
+  else{await q(sb.from('shopping').update({qty:s.q-n}).eq('id',s.id));s.q-=n;n=0}
+ }
 }
 async function takeOut(pid){
  const p=prod(pid);if(!qtyOf(pid)){toast(p.n+' ist nicht im Vorrat');return}
@@ -595,7 +649,7 @@ function openIn(p,n=1,after){
  const last=S.batches.filter(b=>b.p===p.id).sort((a,b)=>a.mhd<b.mhd?1:-1)[0];
  sheet(`<div class="item" style="border:0">${icon(p,44)}<span class="tx"><div style="font-size:18px">${esc(p.n)}</div><div class="small">Erkannt · EAN ${esc(p.ean)} · im Keller: ${qtyOf(p.id)}</div></span></div>
  <form id="inF" novalidate><div class="f"><label>Menge</label>${qtyStep(n)}</div>
- <div class="two"><div class="f"><label for="mhd">MHD</label><input id="mhd" type="date" value="${last?last.mhd:plus(365)}"></div><div class="f"><label for="fach">Regalfach</label>${fachSel(last?last.fach:p.fach)}</div></div>
+ <div class="two"><div class="f"><label for="mhd">MHD</label><input id="mhd" type="date" value="${p.shelf||!last?estMhd(p):last.mhd}"></div><div class="f"><label for="fach">Regalfach</label>${fachSel(last?last.fach:p.fach)}</div></div>
  <p class="ferr err" hidden></p>
  <div class="two" style="margin-top:8px"><button type="button" class="btn sec" data-a="close">Abbrechen</button><button class="btn">Einräumen</button></div></form>`);
  $('#inF').onsubmit=async e=>{e.preventDefault();const f=e.target,k=+$('#qn').textContent,mhd=$('#mhd').value;
@@ -611,7 +665,7 @@ function openNew(ean,o){
  <div class="two"><div class="f"><label for="ns">Inhalt in kg oder L</label><input id="ns" class="${o&&!o.size?'miss':''}" inputmode="decimal" autocomplete="off" placeholder="z. B. 0,4" value="${o&&o.size?String(o.size).replace('.',','):''}"></div><div class="f"><label for="nk">kcal pro Packung</label><input id="nk" inputmode="numeric" autocomplete="off" placeholder="optional" value="${o&&o.kcal?o.kcal:''}"></div></div>
  ${o&&!o.size?'<p class="err">Kein Inhalt in der Datenbank hinterlegt. Bitte von der Packung eintragen, z. B. 400 g = 0,4.</p>':''}${o&&!o.kcal?'<p class="small">Keine Kalorien hinterlegt. Optional von der Packung: kcal pro 100 g × Inhalt in g ÷ 100.</p>':''}
  <div class="f"><label>Menge</label>${qtyStep(1)}</div>
- <div class="two"><div class="f"><label for="mhd">MHD</label><input id="mhd" type="date" value="${plus(365)}"></div><div class="f"><label for="fach">Regalfach</label>${fachSel('B1')}</div></div>
+ <div class="two"><div class="f"><label for="mhd">MHD</label><input id="mhd" type="date" value="${plus(SHELF[(o&&o.g)||'sonst']||365)}"></div><div class="f"><label for="fach">Regalfach</label>${fachSel('B1')}</div></div>
  <p class="ferr err" hidden></p>
  <div class="two" style="margin-top:8px"><button type="button" class="btn sec" data-a="close">Abbrechen</button><button class="btn">Anlegen &amp; einräumen</button></div></form>`);
  const im=$('#offImg');if(im)im.onerror=()=>im.remove();
@@ -649,7 +703,7 @@ function openProd(p){
  <button class="lnk" data-a="edit" data-id="${p.id}">Bearbeiten: Gruppe, Name, Inhalt, kcal</button>
  <div class="row" style="align-items:center"><span><span class="nm">Soll (100 %)</span><br><span class="small">${p.target?(qtyOf(p.id)<p.target?`${p.target-qtyOf(p.id)} fehlen`:'erfüllt'):'noch nicht festgelegt'}</span></span><div class="st"><button data-a="t-" data-id="${p.id}" aria-label="Soll verringern">−</button><output>${p.target}</output><button data-a="t+" data-id="${p.id}" aria-label="Soll erhöhen">+</button></div></div>
  ${p.target!==qtyOf(p.id)?`<button class="lnk" data-a="tStock" data-id="${p.id}">Soll = aktueller Bestand (${qtyOf(p.id)})</button>`:''}
- <h3>Chargen, älteste zuerst</h3>${bs.length?bs.map(b=>`<div class="row" style="align-items:center"><span>MHD ${dfmt(b.mhd)}<br><span class="small">Fach ${esc(b.fach)} · ${until(b.mhd)<0?'abgelaufen':'in '+until(b.mhd)+' Tagen'}</span></span><div class="st"><button data-a="b-" data-id="${b.id}" aria-label="eins weniger">−</button><output>${b.q}</output><button data-a="b+" data-id="${b.id}" aria-label="eins mehr">+</button></div></div>`).join(''):'<p class="small">Nicht mehr im Keller.</p>'}
+ <h3>Chargen, älteste zuerst</h3>${bs.length?bs.map(b=>`<div class="row" style="align-items:center"><span>MHD ${bMhd(b)}${b.est?` <button class="lnk" style="display:inline;padding:0" data-a="estList" data-id="${p.id}">prüfen</button>`:''}<br><span class="small">Fach ${esc(b.fach)} · ${b.est?'geschätzt · ':''}${until(b.mhd)<0?'abgelaufen':'in '+until(b.mhd)+' Tagen'}</span></span><div class="st"><button data-a="b-" data-id="${b.id}" aria-label="eins weniger">−</button><output>${b.q}</output><button data-a="b+" data-id="${b.id}" aria-label="eins mehr">+</button></div></div>`).join(''):'<p class="small">Nicht mehr im Keller.</p>'}
  <div class="two" style="margin-top:14px"><button class="btn sec" data-a="takeP" data-id="${p.id}">1 entnehmen</button><button class="btn" data-a="inP" data-id="${p.id}">Einräumen …</button></div>`);
 }
 /* Produkt bearbeiten: gilt für den ganzen Haushalt und für alle künftigen Scans dieses Barcodes */
@@ -678,7 +732,7 @@ async function exportData(fmt){
  if(fmt==='csv'){
   const cell=v=>{const s=String(v??'');return /[;"\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
   const rows=[['Produkt','EAN','Gruppe','Menge','MHD','Regalfach','Soll (Produkt)','Inhalt je Packung','kcal je Packung']];
-  S.batches.slice().sort((a,b)=>(prod(a.p)?.n||'').localeCompare(prod(b.p)?.n||'','de')||(a.mhd<b.mhd?-1:1)).forEach(b=>{const p=prod(b.p);if(p)rows.push([p.n,p.ean,(G[p.g]||G.sonst).n,b.q,dfmt(b.mhd),b.fach,p.target,String(p.size).replace('.',','),p.kcal])});
+  S.batches.slice().sort((a,b)=>(prod(a.p)?.n||'').localeCompare(prod(b.p)?.n||'','de')||(a.mhd<b.mhd?-1:1)).forEach(b=>{const p=prod(b.p);if(p)rows.push([p.n,p.ean,(G[p.g]||G.sonst).n,b.q,bMhd(b),b.fach,p.target,String(p.size).replace('.',','),p.kcal])});
   download(`kellervorrat-bestand-${stamp}.csv`,'﻿'+rows.map(r=>r.map(cell).join(';')).join('\r\n'),'text/csv;charset=utf-8');toast('Bestand gespeichert');return;
  }
  const all=t=>q(sb.from(t).select('*').eq('household_id',hid));
@@ -719,9 +773,15 @@ document.addEventListener('click',async e=>{
  else if(a==='edit'){const p=prod(id);if(p)openEdit(p)}
  else if(a==='gSet'){const p=prod(id);if(!p)return;el.disabled=true;await q(sb.from('products').update({grp:el.dataset.g}).eq('id',id));p.g=el.dataset.g;await refresh();openProd(prod(id)||p);toast('Gruppe geändert: '+G[el.dataset.g].n)}
  else if(a==='export'){el.disabled=true;try{await exportData(el.dataset.f)}finally{el.disabled=false}}
- else if(a==='shDel'){await q(sb.from('shopping').delete().eq('id',id));await refresh()}
+ else if(a==='shDel'){const s=S.shopping.find(x=>x.id===id);if(!s)return;el.disabled=true;
+  await q(sb.from('shopping').delete().eq('id',id));await refresh();
+  toast(`${s.p?s.q+'× ':''}${s.n} entfernt`,async()=>{await q(sb.from('shopping').insert({id:s.id,household_id:hid,product_id:s.p||null,name:s.n,qty:s.q,note:s.note,status:s.status,bring_at:s.bring}));return 'keep'})}
  else if(a==='bought'){await q(sb.from('shopping').update({status:'bought'}).eq('household_id',hid).eq('status','open'));await refresh();toast('Als gekauft markiert. Jetzt im Keller einscannen.')}
  else if(a==='copyList'){const tx=S.shopping.filter(s=>s.status==='open').map(s=>(s.p?s.q+'× ':'')+s.n).join('\n');copy(tx,'Liste kopiert')}
+ else if(a==='allIn')openAllIn();
+ else if(a==='estList')openEst(id||null);
+ else if(a==='estOk'){const i=document.querySelector(`input[data-bid="${id}"]`);if(!i||!/^\d{4}-\d{2}-\d{2}$/.test(i.value)){toast('Bitte ein Datum wählen');return}
+  el.disabled=true;const b=S.batches.find(x=>x.id===id);await q(sb.rpc('set_batch_mhd',{p_batch:id,p_mhd:i.value}));if(b)learnShelfFrom(b,i.value);await refresh();openEst(el.dataset.p||null)}
  else if(a==='doneIn'){const s=S.shopping.find(x=>x.id===id);if(s)openIn(prod(s.p),s.q,()=>q(sb.from('shopping').delete().eq('id',id)))}
  else if(a==='hh'){const k=el.dataset.k,lim={adults:[1,12],kids:[0,12],days:[3,28]}[k],col={adults:'adults',kids:'kids',days:'target_days'}[k];
   const v=Math.min(lim[1],Math.max(lim[0],S.h[k]+ +el.dataset.d));if(v===S.h[k])return;S.h[k]=v;render(true);await q(sb.from('households').update({[col]:v}).eq('id',hid))}
