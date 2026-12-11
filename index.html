@@ -64,7 +64,8 @@ h3{font-size:16px;margin:26px 0 8px;font-weight:800}
 .vf .ln{position:absolute;left:40px;right:40px;height:2px;background:var(--acc);box-shadow:0 0 12px var(--acc);top:50%;animation:sw 2.2s ease-in-out infinite alternate}
 #reader{position:absolute;inset:0;border:0!important}
 #reader video{width:100%!important;height:100%!important;object-fit:cover;display:block}
-#reader img,#reader canvas{display:none}
+.torch{position:absolute;right:12px;bottom:12px;z-index:2;border:0;border-radius:20px;padding:8px 14px;min-height:40px;background:#fffd;color:#14202e;font-weight:700;cursor:pointer}
+.torch[hidden],#vfMsg[hidden],#vfHint[hidden]{display:none}
 #vfMsg{position:relative;padding:0 24px}
 .vf .c,.vf .ln{z-index:1}
 @keyframes sw{from{top:34%}to{top:66%}}
@@ -253,7 +254,8 @@ let session=[];
 function vScan(){
  const sample=['spag','wasser','oel','thun'].map(prod).filter(Boolean);
  return `<div class="seg" role="group" aria-label="Modus"><button data-a="mode" data-m="in">＋ Einräumen</button><button data-a="mode" data-m="out">− Entnehmen</button></div>
- <div class="vf" id="vf"><div id="reader"></div><span class="c c1"></span><span class="c c2"></span><span class="c c3"></span><span class="c c4"></span><span class="ln"></span><span id="vfMsg">Kamera ist aus</span></div>
+ <div class="vf" id="vf"><div id="reader"></div><span class="c c1"></span><span class="c c2"></span><span class="c c3"></span><span class="c c4"></span><span class="ln"></span><span id="vfMsg">Kamera ist aus</span><button class="torch" id="torch" data-a="torch" hidden>Licht an</button></div>
+ <p class="small" id="vfHint" hidden>Barcode waagerecht halten, etwa 10 bis 20 cm Abstand. Er muss nicht im Rahmen liegen.</p>
  <button class="btn wide" id="camBtn" data-a="cam">Kamera starten</button>
  <h3>Testscan ohne Kamera</h3>
  <div class="chips">${sample.map(p=>`<button class="chip" data-a="scan" data-ean="${p.ean}">${esc(p.n.replace(/ \d.*$/,''))}</button>`).join('')}
@@ -265,29 +267,64 @@ function updScan(){
  document.querySelectorAll('[data-a=mode]').forEach(b=>{b.className=b.dataset.m===S.mode?'on '+S.mode:''});
  const cb=$('#camBtn');if(cb){cb.textContent=camOn?'Kamera stoppen':'Kamera starten';cb.className=camOn?'btn sec wide':'btn wide'}
  const m=$('#vfMsg');if(m)m.hidden=camOn;
+ const h=$('#vfHint');if(h)h.hidden=!camOn;
+ const tb=$('#torch');if(tb){tb.hidden=!(camOn&&cam&&cam.torch);tb.textContent=cam&&cam.torchOn?'Licht aus':'Licht an'}
  const s=$('#sess');if(s)s.innerHTML=session.length?session.slice().reverse().map(s=>`<div class="row"><span>${esc(s.n)}</span><span class="val ${s.d>0?'ok':'bad'}">${s.d>0?'+':'−'}${s.q}</span></div>`).join(''):'<p class="small">Noch nichts gescannt. Der Modus bleibt aktiv, du kannst Artikel nacheinander scannen.</p>';
 }
 /* ---------- Kamera ---------- */
-let cam=null,camOn=false,lastCode='',lastT=0;
-function loadLib(){return window.Html5Qrcode?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';s.onload=ok;s.onerror=()=>no(new Error('Scanner-Bibliothek nicht geladen'));document.head.appendChild(s)})}
+/* Eigener Scanner: Kamera in voller Auflösung, Erkennung über BarcodeDetector
+   (Android-Chrome nativ, sonst zxing-wasm-Polyfill, z. B. iPhone) */
+let cam=null,camOn=false,lastCode='',lastT=0,detP=null;
+const FMT=['ean_13','ean_8','upc_a'];
+const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('Scanner-Bibliothek nicht geladen'));document.head.appendChild(s)});
+function getDetector(){
+ return detP||(detP=(async()=>{
+  if('BarcodeDetector' in window){try{const f=await window.BarcodeDetector.getSupportedFormats();if(f.includes('ean_13'))return new window.BarcodeDetector({formats:FMT.filter(x=>f.includes(x))})}catch(e){}}
+  if(!window.BarcodeDetectionAPI)await loadScript('https://cdn.jsdelivr.net/npm/barcode-detector@2.3.1/dist/iife/pure.js');
+  return new window.BarcodeDetectionAPI.BarcodeDetector({formats:FMT});
+ })().catch(e=>{detP=null;throw e}));
+}
+function validGtin(s){
+ if(!/^(\d{8}|\d{12}|\d{13})$/.test(s))return false;
+ const d=s.split('').map(Number),chk=d.pop();let sum=0;
+ d.reverse().forEach((v,i)=>{sum+=v*(i%2?1:3)});
+ return (10-sum%10)%10===chk;
+}
 async function camStart(){
- const m=$('#vfMsg');m.textContent='Kamera wird gestartet …';
+ const m=$('#vfMsg');m.textContent='Kamera wird gestartet …';let stream=null;
  try{
-  await loadLib();const F=window.Html5QrcodeSupportedFormats;
-  cam=new window.Html5Qrcode('reader',{formatsToSupport:[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E],experimentalFeatures:{useBarCodeDetectorIfSupported:true},verbose:false});
-  await cam.start({facingMode:'environment'},{fps:12},onCode,()=>{});
-  camOn=true;
- }catch(e){cam=null;camOn=false;m.innerHTML='Kein Kamerazugriff.<br>In der Claude-Vorschau ist die Kamera gesperrt, nutze dort die Testknöpfe.<br>Auf der eigenen Adresse: Kamera im Browser erlauben.'}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('nocam');
+  const det=await getDetector();
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+  const v=document.createElement('video');v.setAttribute('playsinline','');v.muted=true;v.srcObject=stream;
+  $('#reader').replaceChildren(v);await v.play();
+  const track=stream.getVideoTracks()[0];let caps={};
+  try{caps=track.getCapabilities?track.getCapabilities():{};if(caps.focusMode&&caps.focusMode.includes('continuous'))await track.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
+  cam={stream,v,track,det,paused:false,torch:!!caps.torch,torchOn:false,timer:0};camOn=true;scanLoop();
+ }catch(e){
+  if(stream)stream.getTracks().forEach(t=>t.stop());cam=null;camOn=false;
+  m.innerHTML=e&&e.name==='NotAllowedError'?'Kamerazugriff verweigert.<br>Im Browser über das Schloss-Symbol die Kamera erlauben.':e&&e.message==='Scanner-Bibliothek nicht geladen'?'Scanner konnte nicht geladen werden.<br>Internetverbindung prüfen.':'Kein Kamerazugriff.<br>In der Claude-Vorschau ist die Kamera gesperrt, nutze dort die Testknöpfe.';
+ }
  updScan();
 }
-async function camStop(){const c=cam;cam=null;camOn=false;if(c){try{await c.stop()}catch(e){}}}
+async function scanLoop(){
+ const c=cam;if(!c)return;
+ if(!c.paused&&c.v.readyState>=2){
+  try{const r=await c.det.detect(c.v);const hit=r.map(x=>x.rawValue).find(validGtin);if(hit&&cam===c)onCode(hit.length===12?'0'+hit:hit)}catch(e){}
+ }
+ if(cam===c)c.timer=setTimeout(scanLoop,100);
+}
+async function camStop(){const c=cam;cam=null;camOn=false;if(c){clearTimeout(c.timer);c.stream.getTracks().forEach(t=>t.stop())}const r=$('#reader');if(r)r.replaceChildren()}
+async function toggleTorch(){if(!cam||!cam.torch)return;try{await cam.track.applyConstraints({advanced:[{torch:!cam.torchOn}]});cam.torchOn=!cam.torchOn}catch(e){}updScan()}
 function onCode(txt){
- const t=Date.now();if(txt===lastCode&&t-lastT<2500)return;lastCode=txt;lastT=t;
+ const t=Date.now();if(txt===lastCode&&t-lastT<2500)return;
  if(!$('#sheet').hidden)return;
+ lastCode=txt;lastT=t;
  try{navigator.vibrate&&navigator.vibrate(60)}catch(e){}
- if(S.mode==='in'&&cam){try{cam.pause(true)}catch(e){}}
+ if(S.mode==='in'&&cam)cam.paused=true;
  onScan(txt);
 }
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&camOn){camStop();updScan()}});
 /* ---------- Open Food Facts ---------- */
 const GRULES=[[/chocolate|confection|candies|biscuit|spreads|sugary/,'sonst'],[/water/,'wasser'],[/oil|fats|butter|margarine/,'fett'],[/milk|dair|cheese|yogurt/,'milch'],[/fish|tuna|seafood|meat|sausage|egg|poultr/,'eiweiss'],[/fruit|nut|raisin|compote|apple-sauce/,'obst'],[/legume|bean|lentil|chickpea|vegetable|tomato|pea|corn/,'gemuese'],[/pasta|rice|cereal|bread|oat|flour|potato|crisp/,'getreide']];
 function offMap(x){
@@ -378,7 +415,7 @@ function takeOut(pid){
  toast(`−1 ${p.n} (MHD ${dfmt(bs[0].mhd)}) · noch ${qtyOf(pid)}`,snap);
 }
 function sheet(html){$('#sheetCd').innerHTML=html;$('#sheet').hidden=false}
-function closeSheet(){$('#sheet').hidden=true;$('#sheetCd').innerHTML='';if(cam&&camOn){try{cam.resume()}catch(e){}}}
+function closeSheet(){$('#sheet').hidden=true;$('#sheetCd').innerHTML='';if(cam)cam.paused=false}
 const fachSel=v=>`<select id="fach">${FAECHER.map(f=>`<option ${f===v?'selected':''}>${f}</option>`).join('')}</select>`;
 const qtyStep=v=>`<div class="st"><button type="button" data-a="q-" aria-label="weniger">−</button><output id="qn">${v}</output><button type="button" data-a="q+" aria-label="mehr">+</button></div>`;
 
@@ -425,6 +462,7 @@ document.addEventListener('click',e=>{
  if(a==='close')closeSheet();
  else if(a==='prod')openProd(prod(id));
  else if(a==='cam'){camOn?camStop().then(updScan):camStart()}
+ else if(a==='torch')toggleTorch();
  else if(a==='mode'){S.mode=el.dataset.m;save();render(true)}
  else if(a==='scan')onScan(el.dataset.ean);
  else if(a==='q+'||a==='q-'){const o=$('#qn');o.textContent=Math.max(1,+o.textContent+(a==='q+'?1:-1))}
